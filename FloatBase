@@ -1,0 +1,548 @@
+-- Delivery TP e Fly System com Nova UI
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+
+local LocalPlayer = Players.LocalPlayer
+
+-- Variáveis para o Delivery TP
+local deliveryTPActive = false
+local currentTPInstance = nil
+
+-- Variáveis para o Fly System
+local flying = false
+local flyConnection
+local isAscending = false
+local isDescending = false
+
+-- Configurações do Fly
+local flySpeed = 2
+local flyForce = 8
+local ascendSpeed = 25
+local descendSpeed = 15
+
+-- Variáveis para arrastar a UI
+local dragging = false
+local dragInput, dragStart, startPos
+
+-- Referência global para a UI
+local screenGui = nil
+
+-- Função para criar/reparar a UI
+local function ensureGUI()
+    if not screenGui or not screenGui.Parent then
+        createModernFlyGUI()
+    end
+end
+
+-- Função do Delivery TP
+local function startDeliveryTP()
+    local character = LocalPlayer.Character
+    if not character then 
+        return nil
+    end
+    
+    local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
+    if not humanoidRootPart then 
+        return nil
+    end
+
+    -- Encontrar a área de delivery
+    local plots = Workspace:FindFirstChild("Plots")
+    if not plots then 
+        return nil
+    end
+
+    local targetDelivery = nil
+    local plotChildren = plots:GetChildren()
+
+    for _, plot in ipairs(plotChildren) do
+        local plotSign = plot:FindFirstChild("PlotSign")
+        if plotSign then
+            local yourBase = plotSign:FindFirstChild("YourBase")
+            if yourBase and yourBase.Enabled then
+                local deliveryHitbox = plot:FindFirstChild("DeliveryHitbox")
+                if deliveryHitbox then
+                    targetDelivery = deliveryHitbox.Position
+                    break
+                end
+            end
+        end
+    end
+
+    if not targetDelivery then
+        return nil
+    end
+
+    -- Criar parte de controle INVISÍVEL
+    local controlPart = Instance.new("Part")
+    controlPart.Name = "DeliveryControlPart"
+    controlPart.Size = Vector3.new(1, 1, 1) -- Tamanho mínimo
+    controlPart.Material = Enum.Material.SmoothPlastic
+    controlPart.BrickColor = BrickColor.new("Bright blue")
+    controlPart.Transparency = 1 -- TOTALMENTE INVISÍVEL
+    controlPart.Anchored = false
+    controlPart.CanCollide = false
+    controlPart.Position = humanoidRootPart.Position
+    controlPart.Parent = Workspace
+
+    -- Welder para conectar ao personagem
+    local weld = Instance.new("WeldConstraint")
+    weld.Part0 = humanoidRootPart
+    weld.Part1 = controlPart
+    weld.Parent = controlPart
+
+    -- LinearVelocity para movimento
+    local linearVelocity = Instance.new("LinearVelocity")
+    linearVelocity.MaxForce = math.huge
+    
+    local attachment = Instance.new("Attachment")
+    linearVelocity.Attachment0 = attachment
+    attachment.Parent = controlPart
+    linearVelocity.Parent = controlPart
+
+    -- Calcular direção
+    local startPos = controlPart.Position
+    local direction = Vector3.new(
+        targetDelivery.X - startPos.X,
+        0,
+        targetDelivery.Z - startPos.Z
+    ).Unit * 26
+
+    local downwardForce = Vector3.new(0, -1, 0)
+    linearVelocity.VectorVelocity = direction + downwardForce
+
+    -- Monitorar chegada
+    local connection
+    connection = RunService.Heartbeat:Connect(function()
+        if not controlPart or not controlPart.Parent then
+            if connection then
+                connection:Disconnect()
+            end
+            return
+        end
+
+        local currentPos = controlPart.Position
+        local distance = math.sqrt(
+            (currentPos.X - targetDelivery.X) ^ 2 + 
+            (currentPos.Z - targetDelivery.Z) ^ 2
+        )
+
+        if distance <= 3 then
+            if connection then
+                connection:Disconnect()
+            end
+            if controlPart then
+                controlPart:Destroy()
+            end
+        end
+    end)
+
+    return {
+        Stop = function()
+            if connection then
+                connection:Disconnect()
+            end
+            if controlPart and controlPart.Parent then
+                controlPart:Destroy()
+            end
+        end,
+        ControlPart = controlPart
+    }
+end
+
+local function stopDeliveryTP()
+    if currentTPInstance then
+        currentTPInstance.Stop()
+        currentTPInstance = nil
+    end
+end
+
+-- Função para ativar/desativar o Delivery TP
+local function toggleDeliveryTP()
+    deliveryTPActive = not deliveryTPActive
+    
+    if deliveryTPActive then
+        -- Ligar
+        currentTPInstance = startDeliveryTP()
+        
+        if not currentTPInstance then
+            -- Se falhou ao iniciar, desligar
+            deliveryTPActive = false
+            return false
+        end
+        
+    else
+        -- Desligar
+        stopDeliveryTP()
+    end
+    
+    return deliveryTPActive
+end
+
+-- Sistema Fly (somente na bind F)
+local function startDirectionFly()
+    if flying then return end
+    
+    local char = LocalPlayer.Character
+    if not char then return end
+    
+    local humanoid = char:FindFirstChildOfClass("Humanoid")
+    local root = char:FindFirstChild("HumanoidRootPart")
+    
+    if not humanoid or not root then return end
+    
+    flying = true
+    humanoid.PlatformStand = false
+
+    -- Conexão para teclas
+    local jumpConnection = UserInputService.InputBegan:Connect(function(input, gameProcessed)
+        if gameProcessed then return end
+        
+        if input.KeyCode == Enum.KeyCode.Space then
+            isAscending = true
+        elseif input.KeyCode == Enum.KeyCode.LeftControl then
+            isDescending = true
+        end
+    end)
+    
+    local inputEndConnection = UserInputService.InputEnded:Connect(function(input, gameProcessed)
+        if gameProcessed then return end
+        
+        if input.KeyCode == Enum.KeyCode.Space then
+            isAscending = false
+        elseif input.KeyCode == Enum.KeyCode.LeftControl then
+            isDescending = false
+        end
+    end)
+
+    flyConnection = RunService.Heartbeat:Connect(function(dt)
+        if not flying or not char or not char.Parent then
+            jumpConnection:Disconnect()
+            inputEndConnection:Disconnect()
+            return
+        end
+        
+        local camera = workspace.CurrentCamera
+        local root = char:FindFirstChild("HumanoidRootPart")
+        if not root then return end
+        
+        -- Direção da câmera
+        local cameraCFrame = camera.CFrame
+        local lookDirection = cameraCFrame.LookVector
+        local moveDirection = Vector3.new(lookDirection.X, 0, lookDirection.Z).Unit
+        
+        -- Controle de altura
+        local verticalForce = 0
+        if isAscending then
+            verticalForce = ascendSpeed
+        elseif isDescending then
+            verticalForce = -descendSpeed
+        else
+            verticalForce = -2
+        end
+        
+        -- Aplica movimento
+        if moveDirection.Magnitude > 0 then
+            local moveStep = moveDirection * flySpeed
+            root.Velocity = Vector3.new(
+                moveStep.X * flyForce,
+                verticalForce,
+                moveStep.Z * flyForce
+            )
+        else
+            root.Velocity = Vector3.new(0, verticalForce, 0)
+        end
+    end)
+end
+
+local function stopFly()
+    flying = false
+    isAscending = false
+    isDescending = false
+    
+    if flyConnection then
+        flyConnection:Disconnect()
+        flyConnection = nil
+    end
+    
+    local char = LocalPlayer.Character
+    if char then
+        local humanoid = char:FindFirstChildOfClass("Humanoid")
+        if humanoid then
+            humanoid.PlatformStand = false
+            humanoid.AutoRotate = true
+        end
+        local root = char:FindFirstChild("HumanoidRootPart")
+        if root then
+            root.Velocity = Vector3.new(0, 0, 0)
+        end
+    end
+end
+
+-- Função para toggle do Fly com tecla F
+local function toggleFly()
+    if flying then
+        stopFly()
+    else
+        startDirectionFly()
+    end
+end
+
+-- Funções para arrastar a UI
+local function updateInput(input)
+    if dragging then
+        local delta = input.Position - dragStart
+        if screenGui and screenGui.Parent then
+            local mainFrame = screenGui:FindFirstChildOfClass("Frame")
+            if mainFrame then
+                mainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+            end
+        end
+    end
+end
+
+local function onInputBegan(input, gameProcessed)
+    if gameProcessed then return end
+    
+    if screenGui and screenGui.Parent then
+        local mainFrame = screenGui:FindFirstChildOfClass("Frame")
+        if mainFrame and input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            dragStart = input.Position
+            startPos = mainFrame.Position
+            
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end
+end
+
+-- Nova UI Fininha
+local function createModernFlyGUI()
+    -- Remove UI antiga se existir
+    local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+    if not playerGui then
+        -- Se o PlayerGui não existir, esperar ele ser criado
+        LocalPlayer:WaitForChild("PlayerGui")
+        playerGui = LocalPlayer.PlayerGui
+    end
+    
+    local oldGUI = playerGui:FindFirstChild("ModernFlyGUI")
+    if oldGUI then
+        oldGUI:Destroy()
+    end
+    
+    screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "ModernFlyGUI"
+    screenGui.Parent = playerGui
+    screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    screenGui.ResetOnSpawn = false -- IMPORTANTE: Impede que a UI seja resetada ao spawnar
+    
+    -- Container principal - MAIS FINO
+    local mainFrame = Instance.new("Frame")
+    mainFrame.Size = UDim2.new(0, 180, 0, 100)  -- Mais fino
+    mainFrame.Position = UDim2.new(0.5, -90, 0, -45)  -- AINDA MAIS PARA CIMA (5 pixels do topo)
+    mainFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    mainFrame.BackgroundTransparency = 0
+    mainFrame.BorderSizePixel = 0
+    mainFrame.Parent = screenGui
+    
+    -- Borda sutil
+    local uiStroke = Instance.new("UIStroke")
+    uiStroke.Color = Color3.fromRGB(60, 60, 80)
+    uiStroke.Thickness = 1  -- Borda fina
+    uiStroke.Parent = mainFrame
+    
+    -- Cantos levemente arredondados
+    local uiCorner = Instance.new("UICorner")
+    uiCorner.CornerRadius = UDim.new(0, 4)
+    uiCorner.Parent = mainFrame
+    
+    -- Título PRINCIPAL - Fonte mais fina
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, 0, 0, 20)
+    title.Position = UDim2.new(0, 0, 0, 5)
+    title.BackgroundTransparency = 1
+    title.TextColor3 = Color3.fromRGB(255, 255, 255)
+    title.Text = "NEX HUB "
+    title.Font = Enum.Font.Gotham  -- Fonte mais fina
+    title.TextSize = 12  -- Texto menor
+    title.TextStrokeTransparency = 0.8
+    title.Parent = mainFrame
+    
+    -- Subtítulo - Delivery TP System
+    local subtitle = Instance.new("TextLabel")
+    subtitle.Size = UDim2.new(1, 0, 0, 15)
+    subtitle.Position = UDim2.new(0, 0, 0, 22)
+    subtitle.BackgroundTransparency = 1
+    subtitle.TextColor3 = Color3.fromRGB(180, 180, 180)
+    subtitle.Text = "Nex Float System"
+    subtitle.Font = Enum.Font.Gotham
+    subtitle.TextSize = 9  -- Texto bem pequeno
+    subtitle.Parent = mainFrame
+    
+    -- Container dos botões - MAIS FINO
+    local buttonContainer = Instance.new("Frame")
+    buttonContainer.Size = UDim2.new(0.9, 0, 0, 25)  -- Mais baixo
+    buttonContainer.Position = UDim2.new(0.05, 0, 0.4, 0)
+    buttonContainer.BackgroundTransparency = 1
+    buttonContainer.Parent = mainFrame
+    
+    -- Botão START - MAIS FINO
+    local startBtn = Instance.new("TextButton")
+    startBtn.Size = UDim2.new(0.48, 0, 1, 0)
+    startBtn.Position = UDim2.new(0, 0, 0, 0)
+    startBtn.BackgroundColor3 = Color3.fromRGB(50, 120, 50)
+    startBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    startBtn.Text = "START"
+    startBtn.Font = Enum.Font.Gotham  -- Fonte mais fina
+    startBtn.TextSize = 11  -- Texto menor
+    startBtn.Parent = buttonContainer
+    
+    local startCorner = Instance.new("UICorner")
+    startCorner.CornerRadius = UDim.new(0, 3)
+    startCorner.Parent = startBtn
+    
+    -- Botão STOP - MAIS FINO
+    local stopBtn = Instance.new("TextButton")
+    stopBtn.Size = UDim2.new(0.48, 0, 1, 0)
+    stopBtn.Position = UDim2.new(0.52, 0, 0, 0)
+    stopBtn.BackgroundColor3 = Color3.fromRGB(120, 50, 50)
+    stopBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    stopBtn.Text = "STOP"
+    stopBtn.Font = Enum.Font.Gotham  -- Fonte mais fina
+    stopBtn.TextSize = 11  -- Texto menor
+    stopBtn.Parent = buttonContainer
+    
+    local stopCorner = Instance.new("UICorner")
+    stopCorner.CornerRadius = UDim.new(0, 3)
+    stopCorner.Parent = stopBtn
+    
+    -- Informações de controles - MAIS FINO
+    local infoLabel = Instance.new("TextLabel")
+    infoLabel.Size = UDim2.new(1, 0, 0, 30)
+    infoLabel.Position = UDim2.new(0, 0, 0.75, 0)
+    infoLabel.BackgroundTransparency = 1
+    infoLabel.TextColor3 = Color3.fromRGB(150, 150, 150)
+    infoLabel.Text = "F: Fly | Buttons: Float Base"
+    infoLabel.Font = Enum.Font.Gotham  -- Fonte mais fina
+    infoLabel.TextSize = 9  -- Texto bem pequeno
+    infoLabel.Parent = mainFrame
+    
+    -- Atualizar estado dos botões (apenas para Delivery TP)
+    local function updateButtonStates()
+        if deliveryTPActive then
+            startBtn.BackgroundColor3 = Color3.fromRGB(70, 150, 70)
+            stopBtn.BackgroundColor3 = Color3.fromRGB(120, 50, 50)
+        else
+            startBtn.BackgroundColor3 = Color3.fromRGB(50, 120, 50)
+            stopBtn.BackgroundColor3 = Color3.fromRGB(140, 60, 60)
+        end
+    end
+    
+    -- Funções dos botões (APENAS Delivery TP)
+    startBtn.MouseButton1Click:Connect(function()
+        local success = toggleDeliveryTP()
+        if success then
+            updateButtonStates()
+        end
+    end)
+    
+    stopBtn.MouseButton1Click:Connect(function()
+        if deliveryTPActive then
+            stopDeliveryTP()
+            deliveryTPActive = false
+            updateButtonStates()
+        end
+    end)
+    
+    -- Efeitos hover simples
+    startBtn.MouseEnter:Connect(function()
+        if not deliveryTPActive then
+            startBtn.BackgroundColor3 = Color3.fromRGB(60, 140, 60)
+        end
+    end)
+    
+    startBtn.MouseLeave:Connect(function()
+        updateButtonStates()
+    end)
+    
+    stopBtn.MouseEnter:Connect(function()
+        if deliveryTPActive then
+            stopBtn.BackgroundColor3 = Color3.fromRGB(140, 60, 60)
+        end
+    end)
+    
+    stopBtn.MouseLeave:Connect(function()
+        updateButtonStates()
+    end)
+    
+    -- Conectar eventos para arrastar a UI
+    UserInputService.InputChanged:Connect(updateInput)
+    mainFrame.InputBegan:Connect(onInputBegan)
+    
+    -- Inicializar estado dos botões
+    updateButtonStates()
+end
+
+-- Tecla F para toggle Fly (conexão global)
+local fKeyConnection
+fKeyConnection = UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    
+    if input.KeyCode == Enum.KeyCode.F then
+        toggleFly() -- Apenas controla o Fly, não afeta a UI
+    end
+end)
+
+-- Limpar quando o personagem morrer
+LocalPlayer.CharacterAdded:Connect(function(character)
+    -- Parar sistemas ativos
+    if deliveryTPActive then
+        stopDeliveryTP()
+        deliveryTPActive = false
+    end
+    if flying then
+        stopFly()
+    end
+    
+    -- Recriar a UI após um pequeno delay para garantir que o PlayerGui existe
+    wait(1)
+    ensureGUI()
+end)
+
+-- Verificar se a UI ainda existe periodicamente
+local uiCheckConnection
+uiCheckConnection = RunService.Heartbeat:Connect(function()
+    if not screenGui or not screenGui.Parent then
+        ensureGUI()
+    end
+end)
+
+-- Inicialização
+local function init()
+    if not LocalPlayer.Character then
+        LocalPlayer.CharacterAdded:Wait()
+    end
+    wait(2)
+    createModernFlyGUI()
+end
+
+-- Conectar para limpar as conexões quando o script for finalizado
+LocalPlayer:GetPropertyChangedSignal("Parent"):Connect(function()
+    if not LocalPlayer.Parent then
+        if fKeyConnection then
+            fKeyConnection:Disconnect()
+        end
+        if uiCheckConnection then
+            uiCheckConnection:Disconnect()
+        end
+    end
+end)
+
+pcall(init)
